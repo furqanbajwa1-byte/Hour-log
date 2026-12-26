@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hour log</title>
+<meta name="claude:search" content="An hour-by-hour time tracker. Tap each hour of the day to mark it as study, sleep, college, hobby and more, then see scores for the day, week, month and year.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef2f6;--card:#fff;--ink:#14233b;--dim:#5b6b82;--line:#ccd6e2;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101a2b;--card:#19263b;--ink:#e8eef7;--dim:#9badc6;--line:#30415c}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101a2b;--card:#19263b;--ink:#e8eef7;--dim:#9badc6;--line:#30415c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:16px}
+h1{font-size:28px;margin:0 0 12px}
+button,input{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;cursor:pointer}
+button[aria-pressed=true]{outline:3px solid var(--ink)}
+.row{display:flex;gap:6px;margin-bottom:10px;align-items:center}
+.row>*{flex:1}
+.row .s{flex:0 0 48px}
+.g{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:12px}
+.g button{min-height:48px;padding:4px;font-size:13px}
+.g button[style]{color:#14233b}
+.score{font-size:56px;font-weight:700}
+.bar{display:flex;height:18px;flex:1;background:var(--line);border-radius:3px;overflow:hidden}
+.item{display:grid;grid-template-columns:78px 1fr 40px;gap:8px;align-items:center;margin:5px 0;font-size:14px}
+.dim,#msg{color:var(--dim);font-size:14px}
+label{display:flex;justify-content:space-between;margin:6px 0}
+input{width:70px;background:var(--card);border:1px solid var(--line);padding:4px}
+</style>
+<main>
+<h1>Hour log</h1>
+<div class="row" id="tabs"></div>
+<div class="row"><button class="s" id="prev" aria-label="Previous">‹</button><strong id="when" style="text-align:center"></strong><button class="s" id="next" aria-label="Next">›</button></div>
+<p id="msg">Loading your log…</p>
+<div id="view"></div>
+<details><summary>My daily goals (hours)</summary><div id="goals"></div>
+<p class="dim">Score out of 100: sleep 35, study 35, exercise 10, hobby 10, keeping scrolling under your limit 10. A day is scored once 20 hours are logged.</p></details>
+<details><summary>Back up or move my log</summary><p class="dim">Copy the backup text and keep it in your notes. To restore, paste it here and tap Restore.</p><textarea id="bk" rows="4" style="width:100%" aria-label="Backup text"></textarea><div class="row"><button id="out">Copy backup</button><button id="in">Restore</button></div></details>
+</main>
+<script>
+const C={S:["Sleep","#a9b8f5"],T:["Study","#ffd166"],C:["College","#7fd1c4"],E:["Exercise","#9fdc7c"],H:["Hobby","#f5a6d0"],F:["Family, friends","#ffad85"],R:["Routine, travel","#c9d1dc"],W:["Scrolling","#ff7b7b"]};
+const G={S:["Sleep",7.5],T:["Self-study",5],E:["Exercise",1],H:["Hobby",1],W:["Scrolling, max",2]};
+let data={},brush="S",tab="Day",day=new Date(),ready=false,db=null,path="";
+day.setHours(12,0,0,0);
+const $=id=>document.getElementById(id),p=n=>String(n).padStart(2,"0");
+const mk=d=>"m"+d.getFullYear()+"-"+p(d.getMonth()+1);
+const get=d=>(data[mk(d)]||{})["d"+p(d.getDate())]||".".repeat(24);
+const goal=k=>Number((data.goals||{})[k]??G[k][1]);
+const chain={},pending={};
+function save(id){
+ if(!db){try{localStorage.setItem("hourlog",JSON.stringify(data))}catch(e){$("msg").textContent="This browser can’t save your log."}return}
+ pending[id]=(pending[id]||0)+1;
+ chain[id]=(chain[id]||Promise.resolve()).then(()=>db.collection(path).doc(id).set({...data[id]})).then(()=>$("msg").textContent="",()=>$("msg").textContent="Last change didn’t save. Tap it again.").finally(()=>pending[id]--);
+}
+function count(s){const n={};for(const c of s)if(C[c])n[c]=(n[c]||0)+1;return n}
+function score(s){
+ const n=count(s),logged=24-[...s].filter(c=>c===".").length;
+ if(logged<20)return null;
+ const part=(k,w)=>w*(goal(k)>0?Math.min(1,(n[k]||0)/goal(k)):1);
+ const sleep=35*Math.max(0,1-Math.max(0,Math.abs((n.S||0)-goal("S"))-.5)/4);
+ const scroll=10*Math.max(0,1-Math.max(0,(n.W||0)-goal("W"))/3);
+ return Math.round(sleep+part("T",35)+part("E",10)+part("H",10)+scroll);
+}
+const word=v=>v>=85?"Excellent":v>=70?"Good":v>=50?"Okay":"Rough";
+const bar=(s)=>{const n=count(s);return '<div class="bar">'+Object.keys(C).map(k=>n[k]?`<i style="width:${n[k]/s.length*100}%;background:${C[k][1]}"></i>`:"").join("")+"</div>"};
+function days(){
+ const y=day.getFullYear(),m=day.getMonth();let a,b;
+ if(tab==="Day"){a=b=day}
+ else if(tab==="Week"){a=new Date(day);a.setDate(a.getDate()-(a.getDay()+6)%7);b=new Date(a);b.setDate(a.getDate()+6)}
+ else if(tab==="Month"){a=new Date(y,m,1,12);b=new Date(y,m+1,0,12)}
+ else{a=new Date(y,0,1,12);b=new Date(y,11,31,12)}
+ const l=[];for(let d=new Date(a);d<=b;d.setDate(d.getDate()+1))l.push(new Date(d));return l;
+}
+const fmt=(d,o)=>d.toLocaleDateString("en-GB",o);
+function draw(){
+ [...$("tabs").children].forEach(b=>b.setAttribute("aria-pressed",b.textContent===tab));
+ const l=days(),short={day:"numeric",month:"short"};
+ $("when").textContent=tab==="Day"?fmt(day,{weekday:"short",...short}):tab==="Week"?fmt(l[0],short)+" to "+fmt(l[6],short):tab==="Month"?fmt(day,{month:"long",year:"numeric"}):day.getFullYear();
+ if(!ready)return;
+ const all=l.map(get).join(""),sc=l.map(d=>score(get(d))).filter(v=>v!==null),avg=a=>Math.round(a.reduce((x,y)=>x+y,0)/a.length),n=count(all);
+ let h="";
+ if(tab==="Day"){
+  h+='<div class="row" style="flex-wrap:wrap">'+Object.keys(C).map(k=>`<button style="flex:1 0 30%;background:${C[k][1]};color:#14233b" data-b="${k}" aria-pressed="${k===brush}">${C[k][0]}</button>`).join("")+'</div><p class="dim">Pick a category, then tap hours. Tap again to clear.</p><div class="g">'+[...get(day)].map((c,i)=>`<button data-h="${i}" ${C[c]?`style="background:${C[c][1]}"`:""}><b>${p(i)}:00</b><br>${C[c]?C[c][0].split(",")[0]:""}</button>`).join("")+"</div>";
+ }
+ h+=sc.length?`<div><span class="score">${avg(sc)}</span> ${word(avg(sc))}</div>`:`<p>${tab==="Day"?"Log "+(20-[...all].filter(c=>c!==".").length)+" more hours to get a score.":"No scored days here yet."}</p>`;
+ if(sc.length&&tab!=="Day")h+=`<p class="dim">Average of ${sc.length} scored day${sc.length>1?"s":""}</p>`;
+ const logged=l.filter(d=>/[^.]/.test(get(d))).length||1;
+ h+=Object.keys(C).filter(k=>n[k]).map(k=>`<div class="item"><span>${C[k][0].split(",")[0]}</span><div class="bar"><i style="width:${n[k]/Math.max(...Object.values(n))*100}%;background:${C[k][1]}"></i></div><b>${n[k]}h</b></div>`).join("");
+ if(tab!=="Day"&&Object.keys(n).length){
+  h+=`<p>Per logged day: ${((n.T||0)/logged).toFixed(1)}h study, ${((n.S||0)/logged).toFixed(1)}h sleep.</p>`;
+  const rows=tab==="Year"?[...Array(12)].map((_,m)=>{const g=l.filter(d=>d.getMonth()===m);return[fmt(g[0],{month:"short"}),g]}):l.map(d=>[fmt(d,short),[d]]);
+  h+=rows.map(([name,g])=>{const v=g.map(d=>score(get(d))).filter(x=>x!==null);return`<div class="item"><span>${name}</span>${bar(g.map(get).join(""))}<b>${v.length?avg(v):"–"}</b></div>`}).join("");
+ }
+ $("view").innerHTML=h;
+}
+function goals(){
+ $("goals").innerHTML=Object.keys(G).map(k=>`<label>${G[k][0]}<input type="number" min="0" max="24" step="0.5" data-g="${k}" value="${goal(k)}" ${ready?"":"disabled"}></label>`).join("");
+}
+["Day","Week","Month","Year"].forEach(t=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{tab=t;draw()};$("tabs").append(b)});
+function move(x){if(tab==="Day")day.setDate(day.getDate()+x);else if(tab==="Week")day.setDate(day.getDate()+7*x);else if(tab==="Month")day.setMonth(day.getMonth()+x,1);else day.setFullYear(day.getFullYear()+x);draw()}
+$("prev").onclick=()=>move(-1);$("next").onclick=()=>move(1);
+$("view").onclick=e=>{
+ const t=e.target.closest("button");if(!t)return;
+ if(t.dataset.b)brush=t.dataset.b;
+ else{const s=[...get(day)],i=+t.dataset.h;s[i]=s[i]===brush?".":brush;const id=mk(day);data[id]={...data[id],["d"+p(day.getDate())]:s.join("")};save(id)}
+ draw();
+};
+$("goals").onchange=e=>{data.goals={...data.goals,[e.target.dataset.g]:+e.target.value};save("goals");draw()};
+function start(){ready=true;goals();draw()}
+$("out").onclick=()=>{if(!ready)return;$("bk").value=JSON.stringify(data);$("bk").select();navigator.clipboard?.writeText($("bk").value).catch(()=>{})};
+$("in").onclick=()=>{
+ if(!ready)return;
+ try{
+  const b=JSON.parse($("bk").value);
+  Object.keys(b).filter(k=>/^(goals|m\d{4}-\d{2})$/.test(k)).forEach(k=>{data[k]={...data[k],...b[k]};save(k)});
+  goals();draw();$("bk").value="Restored.";
+ }catch(e){$("bk").value="That isn’t a complete backup. Paste the whole text."}
+};
+(async()=>{
+ draw();
+ const c=window.claude;
+ const d=c&&await c.use("db"),u=c&&await c.use("user");
+ if(d&&u){
+  path="data/users/"+await u.id();db=d;
+  const t=setTimeout(()=>$("msg").textContent="Couldn’t load your log. Close and reopen the page.",10000);
+  db.collection(path).onSnapshot(q=>{
+   if(q.metadata&&q.metadata.fromCache)return;
+   clearTimeout(t);
+   q.docs.forEach(x=>{if(!pending[x.id])data[x.id]={...x.data()}});
+   $("msg").textContent="";start();
+  },()=>{clearTimeout(t);$("msg").textContent="Couldn’t load your log. Close and reopen the page."});
+ }else{
+  try{data=JSON.parse(localStorage.getItem("hourlog"))||{}}catch(e){}
+  $("msg").textContent="Saving on this device only.";start();
+ }
+})();
+</script>
